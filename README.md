@@ -26,6 +26,8 @@ cargo build --manifest-path installer\Cargo.toml --release
 
 The executable is created in `target\release\zigtor-installer.exe`.
 
+`installer/build.rs` automatically builds `zig-out\bin\zigtor.exe` first and embeds it into the Rust installer. The resulting installer is a standalone bundle and no external editor binary is required.
+
 ## Installation
 
 Start `zigtor-installer.exe`. You can also pass the editor binary explicitly:

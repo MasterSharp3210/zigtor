@@ -4,9 +4,22 @@ use std::{fs, path::PathBuf};
 
 use eframe::egui;
 
-#[derive(Default)]
+const EMBEDDED_ZIGTOR: &[u8] = include_bytes!("../../zig-out/bin/zigtor.exe");
+
 struct InstallerApp {
     status: String,
+    install_path: String,
+}
+
+impl Default for InstallerApp {
+    fn default() -> Self {
+        Self {
+            status: String::new(),
+            install_path: default_install_dir()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        }
+    }
 }
 
 impl eframe::App for InstallerApp {
@@ -17,9 +30,14 @@ impl eframe::App for InstallerApp {
 
             ui.label("Install Zigtor and add its directory to the current user's %PATH%");
             ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.label("Install location:");
+                ui.text_edit_singleline(&mut self.install_path);
+            });
+            ui.add_space(8.0);
 
             if ui.button("Install").clicked() {
-                match install() {
+                match install_to(PathBuf::from(&self.install_path)) {
                     Ok(path) => {
                         self.status = format!("Installed in {}", path.display());
                     }
@@ -34,30 +52,14 @@ impl eframe::App for InstallerApp {
     }
 }
 
-fn install_dir() -> Result<PathBuf, String> {
+fn default_install_dir() -> Result<PathBuf, String> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .map(|path| path.join("Zigtor"))
         .ok_or_else(|| "LOCALAPPDATA is unavailable".to_string())
 }
 
-fn find_editor_binary() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::args().nth(1) {
-        return Ok(PathBuf::from(path));
-    }
 
-    let candidates = [
-        PathBuf::from("zigtor.exe"),
-        PathBuf::from("../zig-out/bin/zigtor.exe"),
-        PathBuf::from("zig-out/bin/zigtor.exe"),
-    ];
-
-    candidates
-        .iter()
-        .find(|path| path.is_file())
-        .cloned()
-        .ok_or_else(|| "zigtor.exe was not found: run `zig build` first".to_string())
-}
 
 #[cfg(windows)]
 fn add_to_user_path(directory: &std::path::Path) -> Result<(), String> {
@@ -107,11 +109,12 @@ fn add_to_user_path(_directory: &std::path::Path) -> Result<(), String> {
     Err("The installer supports Windows only".to_string())
 }
 
-fn install() -> Result<PathBuf, String> {
-    let editor = find_editor_binary()?;
-    let destination_dir = install_dir()?;
+fn install_to(destination_dir: PathBuf) -> Result<PathBuf, String> {
+    if destination_dir.as_os_str().is_empty() {
+        return Err("Install location cannot be empty".to_string());
+    }
     fs::create_dir_all(&destination_dir).map_err(|error| error.to_string())?;
-    fs::copy(&editor, destination_dir.join("zigtor.exe"))
+    fs::write(destination_dir.join("zigtor.exe"), EMBEDDED_ZIGTOR)
         .map_err(|error| error.to_string())?;
     add_to_user_path(&destination_dir)?;
     Ok(destination_dir)

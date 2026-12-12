@@ -276,12 +276,20 @@ pub const Editor = struct {
 
     pub fn findNext(self: *Editor) void {
         if (self.find_text.items.len == 0) return;
-        if (std.mem.indexOf(u8, self.text[self.cursor..], self.find_text.items)) |offset| {
-            self.anchor = self.cursor + offset;
-            self.cursor = self.anchor.? + self.find_text.items.len;
+        const start = self.cursor;
+        if (std.mem.indexOf(u8, self.text[start..], self.find_text.items)) |offset| {
+            const match_start = start + offset;
+            self.anchor = match_start;
+            self.cursor = match_start + self.find_text.items.len;
             self.status = "Found";
         } else {
-            self.status = "No results";
+            if (std.mem.indexOf(u8, self.text, self.find_text.items)) |offset| {
+                self.anchor = offset;
+                self.cursor = offset + self.find_text.items.len;
+                self.status = "Wrapped to start";
+            } else {
+                self.status = "No results";
+            }
         }
     }
 
@@ -343,6 +351,7 @@ pub const Editor = struct {
                 3 => self.copySelection(),
                 6 => {
                     self.find_text.clearRetainingCapacity();
+                    self.status = "";
                     self.mode = .find;
                 },
                 8, 127 => self.backspace(),
@@ -390,7 +399,7 @@ pub const Editor = struct {
         std.debug.print("\x1b[0m\x1b[48;2;48;48;48m", .{});
         if (self.status.len != 0) std.debug.print("\n {s}\x1b[K", .{self.status});
 
-        const cursor_row = countBefore(self.text, self.cursor, '\n') + 4;
+        const cursor_row = countBefore(self.text, self.cursor, '\n') + 3;
         var cursor_column: usize = 1;
         var i = self.cursor;
         while (i > 0 and self.text[i - 1] != '\n') : (i -= 1) cursor_column += 1;
