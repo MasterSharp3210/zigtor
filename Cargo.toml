@@ -1,0 +1,4 @@
+[workspace]
+members = ["installer"]
+resolver = "3"
+
