@@ -31,6 +31,7 @@ pub fn main(init: std.process.Init) !void {
     var console = try terminal.Console.init();
     defer console.deinit();
 
+    zigtor.setViewportSize(console.rows);
     zigtor.render();
 
     var stdin_buffer: [4096]u8 = undefined;

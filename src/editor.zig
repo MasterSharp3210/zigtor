@@ -16,6 +16,8 @@ pub const Editor = struct {
     find_text: std.ArrayList(u8),
     status: []const u8,
     modified: bool,
+    scroll_top: usize,
+    viewport_height: usize,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, path: []const u8, text: []u8) Editor {
         return .{
@@ -31,6 +33,8 @@ pub const Editor = struct {
             .find_text = .empty,
             .status = "",
             .modified = false,
+            .scroll_top = 0,
+            .viewport_height = 20,
         };
     }
 
@@ -223,6 +227,16 @@ pub const Editor = struct {
         }
     }
 
+    pub fn movePage(self: *Editor, delta: isize, select: bool) void {
+        if (!select) self.anchor = null;
+        if (select and self.anchor == null) self.anchor = self.cursor;
+
+        var remaining = self.viewport_height;
+        while (remaining > 0) : (remaining -= 1) {
+            self.moveVertical(delta, select);
+        }
+    }
+
     pub fn moveWord(self: *Editor, left: bool) void {
         self.anchor = null;
         if (left) {
@@ -342,6 +356,8 @@ pub const Editor = struct {
                 if (!is_shift) self.anchor = null;
                 self.cursor = self.text.len;
             }
+            if (final_byte == '~' and third == '5') self.movePage(-1, is_shift);
+            if (final_byte == '~' and third == '6') self.movePage(1, is_shift);
             if (third == '3') self.deleteChar();
         } else if (byte >= 32 and byte != 127) {
             self.insert(byte);
@@ -373,18 +389,42 @@ pub const Editor = struct {
         std.debug.print("\x1b[0m\x1b[?1049l", .{});
     }
 
+    pub fn setViewportSize(self: *Editor, rows: usize) void {
+        self.viewport_height = if (rows > 4) rows - 4 else 1;
+    }
+
+    fn ensureCursorVisible(self: *Editor) void {
+        const cursor_line = countBefore(self.text, self.cursor, '\n');
+        if (cursor_line < self.scroll_top) {
+            self.scroll_top = cursor_line;
+        } else if (cursor_line >= self.scroll_top + self.viewport_height) {
+            self.scroll_top = cursor_line - self.viewport_height + 1;
+        }
+    }
+
     pub fn render(self: *Editor) void {
+        self.ensureCursorVisible();
         std.debug.print("\x1b[?1049h\x1b[H\x1b[48;2;48;48;48m\x1b[2J\x1b[38;2;230;230;230m", .{});
         std.debug.print(" Zigtor  {s}{s}\x1b[K\n", .{ self.path, if (self.modified) "  [modified]" else "" });
         std.debug.print("\x1b[48;2;70;70;70m\x1b[38;2;220;220;220m {c:-<78}\x1b[0m\x1b[48;2;48;48;48m\n", .{'-'});
 
         var line_number: usize = 1;
         var line_start: usize = 0;
-        while (line_start <= self.text.len) {
+        var rendered_lines: usize = 0;
+        while (line_number <= self.scroll_top) {
+            if (line_start >= self.text.len) break;
+            const line_end = lineStartAfter(self.text, line_start);
+            line_start = if (line_end < self.text.len) line_end else self.text.len;
+            line_number += 1;
+        }
+
+        line_number = self.scroll_top + 1;
+        while (rendered_lines < self.viewport_height and line_start <= self.text.len) {
             var line_end = lineStartAfter(self.text, line_start);
             if (line_end > line_start and self.text[line_end - 1] == '\n') line_end -= 1;
             std.debug.print("\x1b[38;2;150;150;150m{d:>4}\x1b[38;2;230;230;230m ", .{line_number});
             std.debug.print("{s}\x1b[K\n", .{self.text[line_start..line_end]});
+            rendered_lines += 1;
             line_number += 1;
             if (line_end >= self.text.len) break;
             line_start = line_end + 1;
@@ -399,7 +439,8 @@ pub const Editor = struct {
         std.debug.print("\x1b[0m\x1b[48;2;48;48;48m", .{});
         if (self.status.len != 0) std.debug.print("\n {s}\x1b[K", .{self.status});
 
-        const cursor_row = countBefore(self.text, self.cursor, '\n') + 3;
+        const cursor_line = countBefore(self.text, self.cursor, '\n');
+        const cursor_row = cursor_line - self.scroll_top + 3;
         var cursor_column: usize = 1;
         var i = self.cursor;
         while (i > 0 and self.text[i - 1] != '\n') : (i -= 1) cursor_column += 1;
