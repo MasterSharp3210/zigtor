@@ -82,7 +82,6 @@ pub const Editor = struct {
         };
         const old = self.undo.pop().?;
         self.replaceText(old);
-        self.allocator.free(old);
         self.status = "Undone";
     }
 
@@ -98,7 +97,6 @@ pub const Editor = struct {
         };
         const next = self.redo.pop().?;
         self.replaceText(next);
-        self.allocator.free(next);
         self.status = "Redone";
     }
 
@@ -469,4 +467,18 @@ fn countBefore(text: []const u8, end: usize, target: u8) usize {
         if (text[i] == target) count += 1;
     }
     return count;
+}
+
+test "undo and redo transfer snapshot ownership" {
+    const allocator = std.testing.allocator;
+    var editor = Editor.init(allocator, undefined, "", try allocator.dupe(u8, "a"));
+    defer editor.deinit();
+    editor.cursor = editor.text.len;
+
+    editor.insertText("b");
+    editor.undoOnce();
+    try std.testing.expectEqualStrings("a", editor.text);
+
+    editor.redoOnce();
+    try std.testing.expectEqualStrings("ab", editor.text);
 }
