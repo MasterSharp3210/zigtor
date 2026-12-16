@@ -1,12 +1,13 @@
 const std = @import("std");
 pub const clipboard = @import("clipboard.zig");
 
-pub const Mode = enum { normal, find };
+pub const Mode = enum { normal, find, confirm_quit, save_as };
 
 pub const Editor = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     path: []const u8,
+    owned_path: ?[]u8,
     text: []u8,
     cursor: usize,
     anchor: ?usize,
@@ -14,16 +15,19 @@ pub const Editor = struct {
     redo: std.ArrayList([]u8),
     mode: Mode,
     find_text: std.ArrayList(u8),
+    save_as_text: std.ArrayList(u8),
     status: []const u8,
     modified: bool,
+    is_new_file: bool,
     scroll_top: usize,
     viewport_height: usize,
 
-    pub fn init(allocator: std.mem.Allocator, io: std.Io, path: []const u8, text: []u8) Editor {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, path: []const u8, text: []u8, is_new_file: bool) Editor {
         return .{
             .allocator = allocator,
             .io = io,
             .path = path,
+            .owned_path = null,
             .text = text,
             .cursor = 0,
             .anchor = null,
@@ -31,8 +35,10 @@ pub const Editor = struct {
             .redo = .empty,
             .mode = .normal,
             .find_text = .empty,
+            .save_as_text = .empty,
             .status = "",
             .modified = false,
+            .is_new_file = is_new_file,
             .scroll_top = 0,
             .viewport_height = 20,
         };
@@ -44,19 +50,30 @@ pub const Editor = struct {
         self.undo.deinit(self.allocator);
         self.redo.deinit(self.allocator);
         self.find_text.deinit(self.allocator);
+        self.save_as_text.deinit(self.allocator);
+        if (self.owned_path) |path| self.allocator.free(path);
         self.allocator.free(self.text);
     }
 
-    pub fn save(self: *Editor) void {
+    pub fn save(self: *Editor) bool {
         std.Io.Dir.cwd().writeFile(self.io, .{
             .sub_path = self.path,
             .data = self.text,
         }) catch |err| {
             self.status = @errorName(err);
-            return;
+            return false;
         };
         self.status = "Saved";
         self.modified = false;
+        self.is_new_file = false;
+        return true;
+    }
+
+    fn setPath(self: *Editor, path: []const u8) !void {
+        const copy = try self.allocator.dupe(u8, path);
+        if (self.owned_path) |old_path| self.allocator.free(old_path);
+        self.owned_path = copy;
+        self.path = copy;
     }
 
     fn snapshot(self: *Editor) void {
@@ -320,6 +337,60 @@ pub const Editor = struct {
             return false;
         }
 
+        if (self.mode == .confirm_quit) {
+            switch (byte) {
+                'y', 'Y' => {
+                    if (self.is_new_file) {
+                        self.save_as_text.clearRetainingCapacity();
+                        self.save_as_text.appendSlice(self.allocator, self.path) catch {
+                            self.status = "Out of memory";
+                            return false;
+                        };
+                        self.mode = .save_as;
+                    } else if (self.save()) {
+                        return true;
+                    } else {
+                        self.mode = .normal;
+                    }
+                },
+                'n', 'N' => return true,
+                27 => self.mode = .normal,
+                else => {},
+            }
+            return false;
+        }
+
+        if (self.mode == .save_as) {
+            switch (byte) {
+                27 => {
+                    self.mode = .normal;
+                    self.status = "Save cancelled";
+                },
+                8, 127 => {
+                    if (self.save_as_text.items.len > 0) _ = self.save_as_text.pop();
+                },
+                10, 13 => {
+                    if (self.save_as_text.items.len == 0) {
+                        self.status = "Enter a file name";
+                        return false;
+                    }
+                    self.setPath(self.save_as_text.items) catch {
+                        self.status = "Out of memory";
+                        return false;
+                    };
+                    if (self.save()) return true;
+                },
+                else => {
+                    if (byte >= 32 and byte != 127) {
+                        self.save_as_text.append(self.allocator, byte) catch {
+                            self.status = "Out of memory";
+                        };
+                    }
+                },
+            }
+            return false;
+        }
+
         if (byte == 27) {
             const second = input.takeByte() catch return false;
             if (second != '[') return false;
@@ -371,12 +442,19 @@ pub const Editor = struct {
                 8, 127 => self.backspace(),
                 13, 10 => self.insert('\n'),
                 9 => self.insertText("    "),
-                19 => self.save(),
+                19 => _ = self.save(),
                 24 => self.cutSelection(),
                 22 => self.pasteClipboard(),
                 25 => self.redoOnce(),
                 26 => self.undoOnce(),
-                17 => return true,
+                17 => {
+                    if (self.modified or self.is_new_file) {
+                        self.status = "";
+                        self.mode = .confirm_quit;
+                    } else {
+                        return true;
+                    }
+                },
                 else => {},
             }
         }
@@ -429,10 +507,11 @@ pub const Editor = struct {
         }
 
         std.debug.print("\x1b[48;2;70;70;70m\x1b[38;2;255;255;255m", .{});
-        if (self.mode == .find) {
-            std.debug.print(" Find: {s}\x1b[K", .{self.find_text.items});
-        } else {
-            std.debug.print(" Ctrl+S save  Ctrl+F find  Ctrl+Z undo  Ctrl+Y redo  Ctrl+C copy  Ctrl+X cut  Ctrl+V paste  Ctrl+Q quit", .{});
+        switch (self.mode) {
+            .find => std.debug.print(" Find: {s}\x1b[K", .{self.find_text.items}),
+            .confirm_quit => std.debug.print(" Save changes? (y)es / (n)o / Esc cancel\x1b[K", .{}),
+            .save_as => std.debug.print(" Save as: {s}  Enter save / Esc cancel\x1b[K", .{self.save_as_text.items}),
+            .normal => std.debug.print(" Ctrl+S save  Ctrl+F find  Ctrl+Z undo  Ctrl+Y redo  Ctrl+C copy  Ctrl+X cut  Ctrl+V paste  Ctrl+Q quit", .{}),
         }
         std.debug.print("\x1b[0m\x1b[48;2;48;48;48m", .{});
         if (self.status.len != 0) std.debug.print("\n {s}\x1b[K", .{self.status});
@@ -442,7 +521,11 @@ pub const Editor = struct {
         var cursor_column: usize = 1;
         var i = self.cursor;
         while (i > 0 and self.text[i - 1] != '\n') : (i -= 1) cursor_column += 1;
-        std.debug.print("\x1b[{d};{d}H", .{cursor_row, cursor_column + 5});
+        if (self.mode == .save_as) {
+            std.debug.print("\x1b[{d};{d}H", .{ self.viewport_height + 3, 11 + self.save_as_text.items.len });
+        } else {
+            std.debug.print("\x1b[{d};{d}H", .{cursor_row, cursor_column + 5});
+        }
     }
 };
 
@@ -471,7 +554,7 @@ fn countBefore(text: []const u8, end: usize, target: u8) usize {
 
 test "undo and redo transfer snapshot ownership" {
     const allocator = std.testing.allocator;
-    var editor = Editor.init(allocator, undefined, "", try allocator.dupe(u8, "a"));
+    var editor = Editor.init(allocator, undefined, "", try allocator.dupe(u8, "a"), false);
     defer editor.deinit();
     editor.cursor = editor.text.len;
 
@@ -481,4 +564,32 @@ test "undo and redo transfer snapshot ownership" {
 
     editor.redoOnce();
     try std.testing.expectEqualStrings("ab", editor.text);
+}
+
+test "quitting a new file asks for a save title" {
+    const allocator = std.testing.allocator;
+    var editor = Editor.init(allocator, undefined, "draft.txt", try allocator.dupe(u8, ""), true);
+    defer editor.deinit();
+
+    try std.testing.expect(!(try editor.handleInput(undefined, 17)));
+    try std.testing.expectEqual(Mode.confirm_quit, editor.mode);
+
+    try std.testing.expect(!(try editor.handleInput(undefined, 'y')));
+    try std.testing.expectEqual(Mode.save_as, editor.mode);
+    try std.testing.expectEqualStrings("draft.txt", editor.save_as_text.items);
+
+    try std.testing.expect(!(try editor.handleInput(undefined, 27)));
+    try std.testing.expectEqual(Mode.normal, editor.mode);
+    try std.testing.expect(editor.is_new_file);
+}
+
+test "quitting modified content can discard changes" {
+    const allocator = std.testing.allocator;
+    var editor = Editor.init(allocator, undefined, "existing.txt", try allocator.dupe(u8, "text"), false);
+    defer editor.deinit();
+    editor.modified = true;
+
+    try std.testing.expect(!(try editor.handleInput(undefined, 17)));
+    try std.testing.expectEqual(Mode.confirm_quit, editor.mode);
+    try std.testing.expect(try editor.handleInput(undefined, 'n'));
 }
