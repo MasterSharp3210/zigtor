@@ -20,12 +20,16 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const path = args[1];
+    var is_new_file = false;
     const text = readFile(init.io, allocator, path) catch |err| switch (err) {
-        error.FileNotFound => try allocator.dupe(u8, ""),
+        error.FileNotFound => blk: {
+            is_new_file = true;
+            break :blk try allocator.dupe(u8, "");
+        },
         else => return err,
     };
 
-    var zigtor = editor.Editor.init(allocator, init.io, path, text);
+    var zigtor = editor.Editor.init(allocator, init.io, path, text, is_new_file);
     defer zigtor.deinit();
 
     var console = try terminal.Console.init();
