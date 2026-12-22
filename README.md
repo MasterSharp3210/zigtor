@@ -38,6 +38,24 @@ Start `zigtor-installer.exe`. You can also pass the editor binary explicitly:
 
 The installer copies Zigtor to `%LOCALAPPDATA%\Zigtor` and adds that directory to the current user's `Path`.
 
+Silent install and maintenance commands:
+
+```powershell
+# Silent install
+.\target\release\zigtor-installer.exe /silent
+
+# Silent install to a custom location
+.\target\release\zigtor-installer.exe /silent --install-path="D:\Tools\Zigtor"
+
+# Repair the registered installation
+.\target\release\zigtor-installer.exe /repair
+
+# Silent uninstall
+.\target\release\zigtor-installer.exe /silent /uninstall
+```
+
+The GUI also provides **Repair** and confirmed **Uninstall** actions. Installation and maintenance commands use the Windows installer subsystem and do not open a terminal window.
+
 ## Usage
 
 Open a new terminal and run:
